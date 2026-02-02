@@ -1,0 +1,904 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>ASCII Odyssey</title>
+  <style>
+    :root{ color-scheme: dark; }
+    body{ margin:0; background:#0b0e14; color:#d6deeb; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+    .wrap{ max-width:1120px; margin:0 auto; padding:16px; display:grid; gap:12px; }
+    .grid{ display:grid; grid-template-columns: 1.2fr .8fr; gap:12px; }
+    .card{ border:1px solid #263042; border-radius:14px; background:#0f1420; padding:12px; box-shadow: 0 10px 30px rgba(0,0,0,.35); }
+    .row{ display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+    .pill{ border:1px solid #344055; background:#111a2c; border-radius:999px; padding:6px 10px; }
+    button{
+      border:1px solid #344055; background:#152038; color:#d6deeb;
+      padding:10px 12px; border-radius:12px; cursor:pointer;
+      transition: transform .02s ease, background .15s ease;
+      user-select:none;
+    }
+    button:hover{ background:#1a2a48; }
+    button:active{ transform: translateY(1px); }
+    button:disabled{ opacity:.55; cursor:not-allowed; }
+    pre{ margin:0; padding:12px; border-radius:12px; background:#0b1020; border:1px solid #263042; overflow:auto; line-height:1.15; min-height: 300px; }
+    h2,h3{ margin:.2rem 0 .5rem 0; }
+    .muted{ color:#90a4c3; }
+    .small{ font-size:12px; }
+    textarea{ width:100%; box-sizing:border-box; border-radius:12px; border:1px solid #344055;
+      background:#0b1020; color:#d6deeb; padding:10px; font-family: inherit; }
+    details > summary{ cursor:pointer; }
+    @media (max-width: 980px){
+      .grid{ grid-template-columns: 1fr; }
+    }
+    .toast{
+      position: fixed; right: 14px; bottom: 14px; display:flex; flex-direction:column; gap:8px; z-index:50;
+    }
+    .toast > div{
+      border:1px solid #344055; background:#111a2c; border-radius:12px;
+      padding:10px 12px; max-width: 380px;
+      box-shadow: 0 12px 28px rgba(0,0,0,.45);
+      animation: pop .18s ease-out;
+    }
+    @keyframes pop{ from{ transform: translateY(8px); opacity:.0 } to{ transform: translateY(0); opacity:1 } }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <div class="row" style="justify-content:space-between">
+      <div>
+        <h2>ASCII Odyssey</h2>
+        <div class="muted small">Un idle-adventure à la Candy Box : des actions apparaissent, des trucs deviennent bizarres, et ça escalade.</div>
+      </div>
+      <div class="row">
+        <span class="pill" id="pillZone">Zone: Camp</span>
+        <span class="pill" id="pillDay">Jour 1</span>
+      </div>
+    </div>
+
+    <div class="row" style="margin-top:10px">
+      <span class="pill">❤️ PV: <b id="hp">10</b>/<b id="hpMax">10</b></span>
+      <span class="pill">⚔️ ATK: <b id="atk">1</b></span>
+      <span class="pill">🛡️ DEF: <b id="def">0</b></span>
+      <span class="pill">✨ XP: <b id="xp">0</b>/<b id="xpNext">15</b> (niv <b id="level">1</b>)</span>
+      <span class="pill">🍖 Faim: <b id="hunger">0</b>/100</span>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h3>Vue ASCII</h3>
+      <pre id="view"></pre>
+
+      <div style="height:10px"></div>
+      <h3>Actions</h3>
+      <div class="row" id="actions"></div>
+
+      <div style="height:10px"></div>
+      <div class="row">
+        <button id="btnPause">⏸️ Pause</button>
+        <button id="btnReset">🧨 Reset</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Journal</h3>
+      <pre id="log" style="min-height: 240px;"></pre>
+
+      <div style="height:10px"></div>
+      <h3>Inventaire</h3>
+      <div class="row" id="inv"></div>
+
+      <div style="height:10px"></div>
+      <details>
+        <summary class="muted">Sauvegarde / Export / Import</summary>
+        <div style="height:10px"></div>
+        <div class="row">
+          <button id="btnSave">💾 Sauvegarder</button>
+          <button id="btnExport">📦 Export</button>
+          <button id="btnImport">📥 Import</button>
+        </div>
+        <div style="height:10px"></div>
+        <textarea id="io" rows="7" placeholder="Export JSON ici… ou colle ton import…"></textarea>
+        <div class="muted small" style="margin-top:8px">Auto-save toutes les 10s. Progression hors-ligne limitée.</div>
+      </details>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+(() => {
+  const VERSION = "1.0.0";
+  const SAVE_KEY = "ascii_odyssey_save_v1";
+
+  const $ = (id) => document.getElementById(id);
+  const fmt = (n) => Math.floor(n).toLocaleString("fr-FR");
+  const clamp = (n,a,b) => Math.max(a, Math.min(b,n));
+  const rng = (a,b) => Math.floor(a + Math.random()*(b-a+1));
+  const pick = (arr) => arr[Math.floor(Math.random()*arr.length)];
+
+  const S = {
+    version: VERSION,
+    paused: false,
+    zone: "Camp",         // Camp, Bois, Clairière, Ruines
+    day: 1,
+
+    // stats
+    level: 1,
+    xp: 0,
+    xpNext: 15,
+    hpMax: 10,
+    hp: 10,
+    atk: 1,
+    def: 0,
+    hunger: 0, // 0..100 (0 ok, 100 bad)
+
+    // progression flags
+    flags: {
+      seenBois:false,
+      hasFire:false,
+      seenRuins:false,
+      hasMap:false,
+      unlockedHunt:false,
+      unlockedCraft:false,
+      unlockedExplore:false,
+      unlockedRest:false,
+      inCombat:false,
+    },
+
+    // inventory
+    inv: { "Bois": 0, "Pierre": 0, "Baies": 0 },
+
+    // combat
+    enemy: null,
+
+    // meta
+    log: ["Tu ouvres les yeux. Un camp rudimentaire. Et ce silence… un peu trop calme."],
+    lastSave: Date.now(),
+    lastTick: Date.now(),
+  };
+
+  const Items = {
+    "Bois": { emoji:"🪵" },
+    "Pierre": { emoji:"🪨" },
+    "Baies": { emoji:"🫐" },
+    "Viande": { emoji:"🍖" },
+    "Carte froissée": { emoji:"🗺️" },
+    "Relique de craie": { emoji:"🪨" },
+    "Lame rouillée": { emoji:"🗡️" },
+    "Cuir": { emoji:"🧵" },
+  };
+
+  function toast(msg){
+    const t = $("toast");
+    const d = document.createElement("div");
+    d.textContent = msg;
+    t.appendChild(d);
+    setTimeout(() => { d.style.opacity = "0"; d.style.transform = "translateY(6px)"; }, 2600);
+    setTimeout(() => d.remove(), 3200);
+  }
+  function pushLog(line){
+    S.log.push(line);
+    if (S.log.length > 22) S.log.shift();
+    renderLog();
+  }
+  function addItem(name, qty){
+    if (!S.inv[name]) S.inv[name] = 0;
+    S.inv[name] += qty;
+    if (S.inv[name] <= 0) delete S.inv[name];
+  }
+  function hasItem(name, qty){
+    return (S.inv[name]||0) >= qty;
+  }
+  function spendItem(name, qty){
+    if (!hasItem(name,qty)) return false;
+    addItem(name,-qty);
+    return true;
+  }
+
+  function heal(x){
+    S.hp = clamp(S.hp + x, 0, S.hpMax);
+  }
+  function takeDamage(x){
+    const dmg = Math.max(0, Math.floor(x));
+    S.hp = clamp(S.hp - dmg, 0, S.hpMax);
+    return dmg;
+  }
+  function gainXP(x){
+    S.xp += x;
+    while (S.xp >= S.xpNext){
+      S.xp -= S.xpNext;
+      S.level += 1;
+      S.xpNext = Math.floor(15 * Math.pow(1.20, S.level-1));
+      // scaling stats
+      S.hpMax += 2;
+      S.atk += (S.level % 2 === 0) ? 1 : 0;
+      S.def += (S.level % 5 === 0) ? 1 : 0;
+      heal(999);
+      toast(`⬆️ Niveau ${S.level}`);
+      pushLog(`Tu prends confiance. Tes sens s'aiguisent. (PV max +2${S.level%2===0 ? ", ATK +1" : ""}${S.level%5===0 ? ", DEF +1" : ""})`);
+    }
+  }
+
+  function setZone(z){
+    S.zone = z;
+    $("pillZone").textContent = "Zone: " + z;
+    renderView();
+    renderActions();
+  }
+
+  function hungerTick(dt){
+    // hunger increases over time; if too high, start losing hp
+    S.hunger = clamp(S.hunger + dt*1.8, 0, 130);
+    if (S.hunger >= 100){
+      const lose = dt * 0.9;
+      takeDamage(lose);
+      if (Math.random() < 0.12) pushLog("Ta faim te ronge…");
+    }
+  }
+
+  function endDayIfNeeded(){
+    // day ends every ~120s of active time
+    // (we keep it light: it advances by hunger milestone)
+    if (S.hunger >= 95 && S.zone === "Camp" && !S.flags.inCombat){
+      S.day += 1;
+      S.hunger = clamp(S.hunger - 35, 0, 130);
+      pushLog(`🌙 Nuit. Jour ${S.day}. Le monde n'a pas l'air plus sympa.`);
+      $("pillDay").textContent = "Jour " + S.day;
+    }
+  }
+
+  // --------- Combat ---------
+  function startCombat(enemy){
+    S.flags.inCombat = true;
+    S.enemy = enemy;
+    pushLog(`⚔️ ${enemy.name} surgit !`);
+    toast("Combat !");
+    renderView();
+    renderActions();
+  }
+  function endCombat(win){
+    if (!S.flags.inCombat) return;
+    if (win){
+      pushLog(`✅ ${S.enemy.name} est vaincu.`);
+      gainXP(S.enemy.xp);
+      if (S.enemy.loot){
+        for (const [it,qty] of S.enemy.loot) addItem(it, qty);
+        pushLog(`🎁 Loot: ${S.enemy.loot.map(x=>`${x[1]}× ${x[0]}`).join(", ")}`);
+      }
+    } else {
+      pushLog(`💀 Tu t'effondres… puis tu te réveilles au camp. (inexplicable)`);
+      // penalty
+      S.hunger = clamp(S.hunger + 20, 0, 130);
+      S.hp = Math.max(1, Math.floor(S.hpMax/2));
+      setZone("Camp");
+    }
+    S.flags.inCombat = false;
+    S.enemy = null;
+    renderAll();
+  }
+
+  function playerAttack(){
+    const e = S.enemy;
+    const base = S.atk + rng(0,2);
+    const dmg = Math.max(1, base - Math.floor(e.def/2));
+    e.hp = Math.max(0, e.hp - dmg);
+    pushLog(`Tu frappes (${dmg}).`);
+    if (e.hp <= 0){
+      endCombat(true);
+      return;
+    }
+    enemyTurn();
+  }
+  function playerDefend(){
+    pushLog("Tu te couvres. (DEF +2 ce tour)");
+    enemyTurn(2);
+  }
+  function playerRun(){
+    const chance = 0.45 + (S.flags.hasMap ? 0.10 : 0) - (S.zone==="Ruines" ? 0.10 : 0);
+    if (Math.random() < chance){
+      pushLog("Tu fuis. (dignité perdue, mais vivant)");
+      toast("Fuite réussie");
+      S.flags.inCombat = false;
+      S.enemy = null;
+      renderAll();
+    } else {
+      pushLog("Tu rates ta fuite.");
+      enemyTurn();
+    }
+  }
+  function enemyTurn(defBonus=0){
+    const e = S.enemy;
+    const atk = e.atk + rng(0,2);
+    const reduction = S.def + defBonus;
+    const dmg = Math.max(0, atk - reduction);
+    const dealt = takeDamage(dmg);
+    pushLog(`${e.name} attaque (${dealt}).`);
+    if (S.hp <= 0){
+      endCombat(false);
+    } else {
+      renderAll();
+    }
+  }
+
+  function rollEnemy(){
+    const pool = [];
+    if (S.zone === "Bois"){
+      pool.push(
+        { name:"Loup maigre", hp:rng(6,9), atk:rng(2,3), def:0, xp:8, loot:[["Viande",1]] },
+        { name:"Brigand", hp:rng(7,10), atk:rng(2,4), def:1, xp:10, loot:[["Cuir",1]] }
+      );
+      if (S.day >= 3) pool.push({ name:"Ombre des pins", hp:rng(9,12), atk:rng(3,5), def:1, xp:14, loot:[["Relique de craie",1]] });
+    } else if (S.zone === "Clairière"){
+      pool.push(
+        { name:"Sanglier", hp:rng(9,13), atk:rng(3,5), def:1, xp:14, loot:[["Viande",2],["Cuir",1]] }
+      );
+      if (S.flags.seenRuins) pool.push({ name:"Gardien ébréché", hp:rng(12,16), atk:rng(4,6), def:2, xp:18, loot:[["Pierre",2],["Lame rouillée",1]] });
+    } else if (S.zone === "Ruines"){
+      pool.push(
+        { name:"Statue vivante", hp:rng(13,18), atk:rng(4,6), def:2, xp:20, loot:[["Pierre",3]] }
+      );
+      if (S.day >= 4) pool.push({ name:"Chasseur de craie", hp:rng(16,22), atk:rng(5,7), def:3, xp:26, loot:[["Relique de craie",1],["Carte froissée",1]] });
+    } else {
+      pool.push({ name:"Rat insolent", hp:rng(4,6), atk:rng(1,2), def:0, xp:4, loot:[["Baies",1]] });
+    }
+    // scale with level slightly
+    const e = JSON.parse(JSON.stringify(pick(pool)));
+    const s = Math.max(0, S.level-1);
+    e.hp += Math.floor(s*1.2);
+    e.atk += Math.floor(s*0.4);
+    e.def += Math.floor(s*0.15);
+    e.hpMax = e.hp;
+    return e;
+  }
+
+  // --------- Unlocks ---------
+  function refreshUnlocks(){
+    if (!S.flags.unlockedRest) S.flags.unlockedRest = true;
+    if (!S.flags.unlockedExplore && (S.inv["Bois"]||0) >= 3) {
+      S.flags.unlockedExplore = true;
+      pushLog("🧭 Une idée te traverse : tu pourrais explorer les alentours.");
+      toast("Nouvelle action: Explorer");
+    }
+    if (!S.flags.unlockedCraft && (S.inv["Pierre"]||0) + (S.inv["Bois"]||0) >= 5){
+      S.flags.unlockedCraft = true;
+      pushLog("🛠️ Tu commences à bricoler des trucs (ça va mal finir).");
+      toast("Nouvelle action: Fabriquer");
+    }
+    if (!S.flags.unlockedHunt && S.flags.hasFire){
+      S.flags.unlockedHunt = true;
+      pushLog("🏹 Le feu attire… et révèle des traces. Tu peux chasser.");
+      toast("Nouvelle action: Chasser");
+    }
+  }
+
+  // --------- Actions ---------
+  function actGatherWood(){
+    if (S.flags.inCombat) return;
+    const got = rng(1,2) + (S.flags.hasFire ? 1 : 0);
+    addItem("Bois", got);
+    S.hunger = clamp(S.hunger + 2, 0, 130);
+    pushLog(`🪵 Tu ramasses du bois (+${got}).`);
+    if (!S.flags.seenBois && (S.inv["Bois"]||0) >= 2){
+      S.flags.seenBois = true;
+      pushLog("Le bois est dense. Au loin, une clairière. Et… un mur en ruine ?");
+      toast("Le monde s'ouvre.");
+    }
+    refreshUnlocks();
+    renderAll();
+  }
+
+  function actGatherStone(){
+    if (S.flags.inCombat) return;
+    const got = rng(0,2);
+    if (got === 0){
+      pushLog("🪨 Tu fouilles… rien d'intéressant.");
+    } else {
+      addItem("Pierre", got);
+      pushLog(`🪨 Tu trouves des pierres (+${got}).`);
+    }
+    S.hunger = clamp(S.hunger + 2.5, 0, 130);
+    refreshUnlocks();
+    renderAll();
+  }
+
+  function actForageBerries(){
+    if (S.flags.inCombat) return;
+    const got = rng(1,3);
+    addItem("Baies", got);
+    S.hunger = clamp(S.hunger + 1.8, 0, 130);
+    pushLog(`🫐 Baies récupérées (+${got}).`);
+    refreshUnlocks();
+    renderAll();
+  }
+
+  function actEatBerries(){
+    if (!hasItem("Baies",1)) return;
+    spendItem("Baies",1);
+    S.hunger = clamp(S.hunger - 18, 0, 130);
+    heal(1);
+    pushLog("Tu manges des baies. (ça cale un peu)");
+    renderAll();
+  }
+
+  function actRest(){
+    if (S.flags.inCombat) return;
+    const healAmt = S.flags.hasFire ? 4 : 2;
+    heal(healAmt);
+    S.hunger = clamp(S.hunger + 6, 0, 130);
+    pushLog(`😴 Repos. (+${healAmt} PV)`);
+    renderAll();
+  }
+
+  function actBuildFire(){
+    if (S.flags.inCombat) return;
+    if (S.flags.hasFire) return;
+    if (!hasItem("Bois", 6)){
+      toast("Il te faut 6× Bois.");
+      return;
+    }
+    spendItem("Bois", 6);
+    S.flags.hasFire = true;
+    pushLog("🔥 Tu allumes un feu. Le monde paraît… moins hostile.");
+    toast("Feu allumé");
+    refreshUnlocks();
+    renderAll();
+  }
+
+  function actExplore(){
+    if (S.flags.inCombat) return;
+    // choose next zone based on flags and randomness
+    const choices = ["Bois"];
+    if (S.day >= 2) choices.push("Clairière");
+    if (S.flags.seenRuins || (S.day >= 3 && (S.inv["Pierre"]||0) >= 2)) choices.push("Ruines");
+    const to = pick(choices);
+    setZone(to);
+    S.hunger = clamp(S.hunger + 3.5, 0, 130);
+    pushLog(`🧭 Tu explores → ${to}.`);
+    if (to === "Ruines" && !S.flags.seenRuins){
+      S.flags.seenRuins = true;
+      pushLog("Des ruines couvertes de craie. Une énergie… pas sympa.");
+      toast("Nouvelle zone: Ruines");
+    }
+    // chance of combat
+    const p = (to==="Bois") ? 0.28 : (to==="Clairière" ? 0.38 : 0.48);
+    if (Math.random() < p){
+      startCombat(rollEnemy());
+    } else {
+      // small discovery
+      if (!S.flags.hasMap && Math.random() < 0.10){
+        S.flags.hasMap = true;
+        addItem("Carte froissée",1);
+        pushLog("🗺️ Tu trouves une carte froissée. Elle indique… une 'cave' sous les ruines.");
+        toast("Objet: Carte froissée");
+      }
+      renderAll();
+    }
+  }
+
+  function actReturnCamp(){
+    if (S.flags.inCombat) return;
+    setZone("Camp");
+    pushLog("🏕️ Retour au camp.");
+    renderAll();
+  }
+
+  function actCraft(){
+    if (S.flags.inCombat) return;
+    // craft menu depends on inventory
+    // 1) Spear: 4 wood + 2 stone => atk +1
+    // 2) Wall: 6 wood + 2 stone => def +1 (once)
+    // 3) Meal: 1 meat => hunger -35, heal +3
+    const options = [];
+    options.push({
+      name:"Lance bricolée (+1 ATK)",
+      can: hasItem("Bois",4) && hasItem("Pierre",2),
+      do: () => { spendItem("Bois",4); spendItem("Pierre",2); S.atk += 1; pushLog("🗡️ Tu fabriques une lance. (+1 ATK)"); toast("+1 ATK"); }
+    });
+    options.push({
+      name:"Palissade (+1 DEF, 1x)",
+      can: !S.flags.craftedWall && hasItem("Bois",6) && hasItem("Pierre",2),
+      do: () => { spendItem("Bois",6); spendItem("Pierre",2); S.def += 1; S.flags.craftedWall = true; pushLog("🛡️ Tu montes une palissade. (+1 DEF)"); toast("+1 DEF"); }
+    });
+    options.push({
+      name:"Réparer (2× Cuir -> +2 PV max)",
+      can: hasItem("Cuir",2),
+      do: () => { spendItem("Cuir",2); S.hpMax += 2; heal(999); pushLog("🧵 Tu renforces ton équipement. (+2 PV max)"); toast("+2 PV max"); }
+    });
+
+    const doable = options.filter(o=>o.can);
+    if (!doable.length){
+      pushLog("🛠️ Tu veux fabriquer… mais il te manque des matériaux.");
+      toast("Matériaux manquants");
+      renderAll();
+      return;
+    }
+    // pick a craft deterministically: first available
+    const chosen = doable[0];
+    chosen.do();
+    S.hunger = clamp(S.hunger + 2.5, 0, 130);
+    refreshUnlocks();
+    renderAll();
+  }
+
+  function actHunt(){
+    if (S.flags.inCombat) return;
+    setZone("Clairière");
+    pushLog("🏹 Tu pars chasser dans la clairière.");
+    const p = 0.55;
+    if (Math.random() < p){
+      startCombat(rollEnemy());
+    } else {
+      const meat = rng(1,2);
+      addItem("Viande", meat);
+      pushLog(`🍖 Tu reviens avec de la viande (+${meat}).`);
+      renderAll();
+    }
+  }
+
+  function actEatMeat(){
+    if (!hasItem("Viande",1)) return;
+    spendItem("Viande",1);
+    S.hunger = clamp(S.hunger - 35, 0, 130);
+    heal(3);
+    pushLog("🍖 Tu manges de la viande. (là, ça marche)");
+    renderAll();
+  }
+
+  function actInvestigateRuins(){
+    if (S.flags.inCombat) return;
+    if (S.zone !== "Ruines"){
+      toast("Va d'abord aux Ruines.");
+      return;
+    }
+    pushLog("🕳️ Tu inspectes les ruines…");
+    S.hunger = clamp(S.hunger + 2.5, 0, 130);
+
+    if (!S.flags.hasChalkKey && (S.inv["Relique de craie"]||0) >= 1){
+      S.flags.hasChalkKey = true;
+      pushLog("La Relique réagit. Une trappe s'ouvre vers une cave.");
+      toast("Débloqué: Cave");
+    } else if (!S.flags.hasChalkKey){
+      // find relic chance
+      if (Math.random() < 0.22){
+        addItem("Relique de craie",1);
+        pushLog("🪨 Une Relique de craie ! Elle pulse faiblement…");
+        toast("Objet: Relique");
+      } else {
+        pushLog("Rien. Mais tu as l'impression d'être observé.");
+      }
+    } else {
+      // after key, chance to get rusty blade
+      if ((S.inv["Lame rouillée"]||0) < 1 && Math.random() < 0.35){
+        addItem("Lame rouillée",1);
+        S.atk += 1;
+        pushLog("🗡️ Lame rouillée récupérée. (+1 ATK)");
+        toast("+1 ATK");
+      } else {
+        pushLog("La cave souffle un air froid. Tu n'insistes pas.");
+      }
+    }
+    renderAll();
+  }
+
+  // --------- Rendering ---------
+  function renderView(){
+    const inCombat = S.flags.inCombat;
+    if (inCombat){
+      const e = S.enemy;
+      const bar = (cur,max) => {
+        const w = 18;
+        const f = Math.round((cur/max)*w);
+        return "█".repeat(f) + "░".repeat(w-f);
+      };
+      $("view").textContent =
+`┌───────────────────────────────────────────────┐
+│ COMBAT                                         │
+├───────────────────────────────────────────────┤
+│ Toi:   PV ${String(Math.floor(S.hp)).padStart(2," ")}/${String(S.hpMax).padStart(2," ")}  ${bar(S.hp,S.hpMax)} │
+│ Ennemi: ${e.name.padEnd(16," ").slice(0,16)} PV ${String(e.hp).padStart(2," ")}/${String(e.hpMax).padStart(2," ")}  ${bar(e.hp,e.hpMax)} │
+│                                               │
+│ Zone: ${S.zone.padEnd(42," ").slice(0,42)}│
+└───────────────────────────────────────────────┘`;
+      return;
+    }
+
+    const zoneArt = {
+      "Camp":
+`┌───────────────────────────────────────────────┐
+│  CAMP                                          │
+├───────────────────────────────────────────────┤
+│   /\\                                          │
+│  /__\\   (tente)                               │
+│  ||||   ${S.flags.hasFire ? "🔥 feu allumé" : "🕯️ pas de feu"}                      │
+│                                               │
+│  "Le silence est une promesse."                │
+└───────────────────────────────────────────────┘`,
+      "Bois":
+`┌───────────────────────────────────────────────┐
+│  BOIS                                          │
+├───────────────────────────────────────────────┤
+│  ||||  ||||   ||||   ||||                      │
+│  ||||  ||||   ||||   ||||   (branches)         │
+│      ~~ piste ~~                               │
+│                                               │
+│  Un craquement. Puis un autre.                 │
+└───────────────────────────────────────────────┘`,
+      "Clairière":
+`┌───────────────────────────────────────────────┐
+│  CLAIRIÈRE                                     │
+├───────────────────────────────────────────────┤
+│    \\  o  /                                    │
+│     \\ | /    (vent)                           │
+│      \\|/                                      │
+│       |                                       │
+│                                               │
+│  L'herbe cache des traces.                     │
+└───────────────────────────────────────────────┘`,
+      "Ruines":
+`┌───────────────────────────────────────────────┐
+│  RUINES                                        │
+├───────────────────────────────────────────────┤
+│  [####]   [##]     craie partout               │
+│   |  |____|  |      ____                       │
+│   |__|    |__|     /____\\                      │
+│                                               │
+│  Sous tes pieds : une cave ?                   │
+└───────────────────────────────────────────────┘`,
+    };
+
+    $("view").textContent = zoneArt[S.zone] || zoneArt["Camp"];
+  }
+
+  function actionBtn(label, onClick, enabled=true, hint=""){
+    const b = document.createElement("button");
+    b.textContent = label;
+    b.disabled = !enabled;
+    if (hint) b.title = hint;
+    b.addEventListener("click", onClick);
+    return b;
+  }
+
+  function renderActions(){
+    const box = $("actions");
+    box.innerHTML = "";
+
+    if (S.flags.inCombat){
+      box.appendChild(actionBtn("⚔️ Attaquer", playerAttack, true));
+      box.appendChild(actionBtn("🛡️ Défendre", playerDefend, true));
+      box.appendChild(actionBtn("🏃 Fuir", playerRun, true));
+      return;
+    }
+
+    // always available basic actions
+    box.appendChild(actionBtn("🪵 Ramasser bois", actGatherWood, true));
+    box.appendChild(actionBtn("🪨 Chercher pierres", actGatherStone, true));
+    box.appendChild(actionBtn("🫐 Cueillir baies", actForageBerries, true));
+    box.appendChild(actionBtn("🫐 Manger baies", actEatBerries, hasItem("Baies",1)));
+
+    box.appendChild(actionBtn("😴 Se reposer", actRest, true));
+
+    if (!S.flags.hasFire){
+      box.appendChild(actionBtn("🔥 Allumer feu (6 bois)", actBuildFire, hasItem("Bois",6)));
+    }
+
+    if (S.flags.unlockedExplore){
+      box.appendChild(actionBtn("🧭 Explorer", actExplore, true));
+    }
+
+    if (S.zone !== "Camp"){
+      box.appendChild(actionBtn("🏕️ Retour camp", actReturnCamp, true));
+    }
+
+    if (S.flags.unlockedCraft){
+      box.appendChild(actionBtn("🛠️ Fabriquer", actCraft, true));
+    }
+
+    if (S.flags.unlockedHunt){
+      box.appendChild(actionBtn("🏹 Chasser", actHunt, true));
+      box.appendChild(actionBtn("🍖 Manger viande", actEatMeat, hasItem("Viande",1)));
+    }
+
+    if (S.zone === "Ruines"){
+      box.appendChild(actionBtn("🕳️ Fouiller ruines", actInvestigateRuins, true));
+    }
+  }
+
+  function renderInv(){
+    const box = $("inv");
+    box.innerHTML = "";
+    const entries = Object.entries(S.inv).sort((a,b)=>(b[1]||0)-(a[1]||0));
+    if (!entries.length){
+      const s = document.createElement("span");
+      s.className = "muted";
+      s.textContent = "Inventaire vide.";
+      box.appendChild(s);
+      return;
+    }
+    for (const [name, qty] of entries){
+      const it = Items[name] || {emoji:"📦"};
+      const span = document.createElement("span");
+      span.className = "pill";
+      span.textContent = `${it.emoji} ${name} × ${qty}`;
+      box.appendChild(span);
+    }
+  }
+
+  function renderLog(){
+    $("log").textContent = S.log.slice().reverse().map(l => "• " + l).join("\\n");
+  }
+
+  function renderStats(){
+    $("pillZone").textContent = "Zone: " + S.zone;
+    $("pillDay").textContent = "Jour " + S.day;
+
+    $("hp").textContent = String(Math.floor(S.hp));
+    $("hpMax").textContent = String(S.hpMax);
+    $("atk").textContent = String(S.atk);
+    $("def").textContent = String(S.def);
+    $("xp").textContent = fmt(S.xp);
+    $("xpNext").textContent = fmt(S.xpNext);
+    $("level").textContent = String(S.level);
+    $("hunger").textContent = String(Math.floor(S.hunger));
+
+    $("btnPause").textContent = S.paused ? "▶️ Reprendre" : "⏸️ Pause";
+  }
+
+  function renderAll(){
+    renderStats();
+    renderView();
+    renderActions();
+    renderInv();
+    renderLog();
+  }
+
+  // --------- Save / Load + Offline ---------
+  function save(){
+    S.lastSave = Date.now();
+    localStorage.setItem(SAVE_KEY, JSON.stringify(S));
+    toast("💾 Sauvegardé");
+  }
+  function load(){
+    const raw = localStorage.getItem(SAVE_KEY);
+    if (!raw) return false;
+    try{
+      const data = JSON.parse(raw);
+      Object.assign(S, data);
+      S.flags = S.flags || {};
+      S.inv = S.inv || {};
+      S.log = S.log || [];
+      applyOffline();
+      pushLog("🔄 Save chargé.");
+      return true;
+    } catch(e){
+      console.warn(e);
+      return false;
+    }
+  }
+  function applyOffline(){
+    const now = Date.now();
+    const last = S.lastSave || now;
+    const delta = Math.max(0, Math.floor((now-last)/1000));
+    const cap = 3*3600; // 3h
+    const used = Math.min(delta, cap);
+
+    if (used >= 10){
+      // simulate hunger + small passive finds
+      const oldZone = S.zone;
+      const ticks = Math.floor(used/5);
+      let wood=0, berries=0, stone=0;
+
+      for (let i=0;i<ticks;i++){
+        if (Math.random() < 0.28) wood += 1;
+        if (Math.random() < 0.16) berries += 1;
+        if (Math.random() < 0.12) stone += 1;
+      }
+      if (wood) addItem("Bois", wood);
+      if (berries) addItem("Baies", berries);
+      if (stone) addItem("Pierre", stone);
+
+      S.hunger = clamp(S.hunger + used*1.2, 0, 130);
+      if (S.hunger >= 100){
+        const dmg = Math.min(S.hp-1, Math.floor((S.hunger-99) * 0.35));
+        if (dmg>0) takeDamage(dmg);
+      }
+      pushLog(`🌙 Hors-ligne (${used}s): +${wood} bois, +${stone} pierre, +${berries} baies.`);
+      refreshUnlocks();
+      if (S.hp <= 0) { S.hp = 1; setZone("Camp"); }
+      S.zone = oldZone; // keep zone stable
+    }
+    S.lastTick = now;
+  }
+
+  // --------- Loop ---------
+  function tick(){
+    const now = Date.now();
+    const dt = (now - (S.lastTick || now)) / 1000;
+    S.lastTick = now;
+
+    if (S.paused) return;
+
+    hungerTick(dt);
+
+    // passive healing near fire at camp
+    if (S.zone === "Camp" && S.flags.hasFire && !S.flags.inCombat){
+      if (Math.random() < 0.08) heal(0.5);
+    }
+
+    // random events
+    if (!S.flags.inCombat && Math.random() < 0.012){
+      if (S.zone === "Camp" && S.flags.hasFire && Math.random() < 0.35){
+        addItem("Baies",1);
+        pushLog("🍃 Le vent pousse des baies jusqu'au camp. (merci le destin)");
+      } else if (S.zone === "Bois" && Math.random() < 0.40){
+        startCombat(rollEnemy());
+      } else if (S.zone === "Ruines" && Math.random() < 0.25){
+        pushLog("🧊 Un frisson traverse les ruines. Tu n'aimes pas ça.");
+      }
+    }
+
+    // if dead (hunger), recover at camp
+    if (S.hp <= 0){
+      endCombat(false);
+      return;
+    }
+
+    endDayIfNeeded();
+    renderAll();
+  }
+
+  // --------- Buttons ---------
+  $("btnPause").addEventListener("click", () => {
+    S.paused = !S.paused;
+    pushLog(S.paused ? "⏸️ Pause." : "▶️ Reprise.");
+    renderAll();
+  });
+
+  $("btnReset").addEventListener("click", () => {
+    const ok = confirm("Reset complet ? (tu perds la sauvegarde)");
+    if (!ok) return;
+    localStorage.removeItem(SAVE_KEY);
+    location.reload();
+  });
+
+  $("btnSave").addEventListener("click", save);
+  $("btnExport").addEventListener("click", () => {
+    $("io").value = JSON.stringify(S, null, 2);
+    toast("📦 Export prêt");
+  });
+  $("btnImport").addEventListener("click", () => {
+    const txt = $("io").value.trim();
+    if (!txt){ toast("Colle un JSON d'abord."); return; }
+    try{
+      const data = JSON.parse(txt);
+      Object.assign(S, data);
+      S.flags = S.flags || {};
+      S.inv = S.inv || {};
+      S.log = S.log || [];
+      S.lastTick = Date.now();
+      save();
+      pushLog("📥 Import effectué.");
+      renderAll();
+    }catch(e){
+      toast("JSON invalide.");
+    }
+  });
+
+  // boot
+  load();
+  renderAll();
+
+  // autosave
+  setInterval(() => {
+    S.lastSave = Date.now();
+    localStorage.setItem(SAVE_KEY, JSON.stringify(S));
+  }, 10000);
+
+  setInterval(tick, 250);
+})();
+</script>
+</body>
+</html>
